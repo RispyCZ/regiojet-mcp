@@ -397,6 +397,12 @@ async def get_free_seats(
     Double-decker buses are one vehicle with several decks; seats are listed per deck.
     With seat numbers, each deck also lists `single_seats`: its free seats with no
     neighbouring seat (read from the deck layout); null when the layout couldn't be read.
+    It also lists `seat_constraints`: seats of the class that come with a restriction
+    (children's compartment, quiet zone, table seat, ...), grouped by RegioJet's note,
+    which is free text in the response language, with the free ones in `free_seats`.
+
+    Children's compartment seats are reported occupied unless `tariffs` includes
+    'ATTENDED_CHILD' (child aged 0-5); 'CHILD_UNDER_12' does not unlock them.
     """
     # API v1.1 (selected via Content-Type) returns vehicles[].decks[]; the legacy
     # /routes/{id}/freeSeats endpoint only returns the first deck of double-deckers.
@@ -450,6 +456,7 @@ async def get_free_seats(
                 }
                 if include_seat_numbers:
                     deck["free_seats"] = free
+                    deck["seat_constraints"] = _seat_constraints(d, seat_class)
                 decks.append((deck, free))
             vehicle = {
                 "vehicle_number": v.get("number"),
@@ -467,6 +474,27 @@ async def get_free_seats(
     if include_seat_numbers:
         await _add_single_seats(deck_free)
     return out
+
+
+def _seat_constraints(deck: dict[str, Any], seat_class: str) -> list[dict[str, Any]]:
+    """Seats of the class grouped by their `seatConstraint` note, kept as the API sends it."""
+    groups: dict[str, dict[str, Any]] = {}
+    for key in ("freeSeats", "occupiedSeats"):
+        for s in deck.get(key) or []:
+            index, text = s.get("index"), s.get("seatConstraint")
+            if index is None or not text:
+                continue
+            if s.get("seatClass") not in (None, seat_class):
+                continue
+            group = groups.setdefault(
+                text, {"text": text, "seats": [], "free_seats": []}
+            )
+            group["seats"].append(index)
+            if key == "freeSeats":
+                group["free_seats"].append(index)
+    for group in groups.values():
+        group["seats"].sort()
+    return sorted(groups.values(), key=lambda g: g["seats"][0])
 
 
 async def _layout_singles(url: str | None) -> set[int] | None:
