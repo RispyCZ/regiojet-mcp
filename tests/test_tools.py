@@ -370,6 +370,94 @@ async def test_free_seats_reads_layout_fresh_on_every_call(mcp_client):
     assert layout.call_count == 2
 
 
+QUIET = "Use of devices that may disturb other passengers is restricted in this compartment."
+KIDS = "The children's compartment is primarily intended for parents with children."
+TABLE = "You selected a table seat where a multi-media screen is not available."
+
+
+def _seat(index, constraint=None, seat_class="C0"):
+    return {
+        "index": index,
+        "seatClass": seat_class,
+        "seatConstraint": constraint,
+        "seatNotes": [],
+        "selectable": True,
+    }
+
+
+@respx.mock
+async def test_free_seats_groups_seat_constraints(mcp_client):
+    respx.post(f"{BASE}/routes/freeSeats").respond(
+        json=[
+            {
+                "sectionId": 42,
+                "vehicles": [
+                    {
+                        "number": 1,
+                        "type": "TRAIN",
+                        "standard": "YELLOW",
+                        "seatClasses": [{"name": "C0"}, {"name": "C1"}],
+                        "decks": [
+                            {
+                                "number": 1,
+                                "name": "Vuz B",
+                                "layoutURL": "b.svg",
+                                "freeSeats": [
+                                    _seat(1),
+                                    _seat(3, QUIET),
+                                    _seat(15, TABLE),
+                                    _seat(61, KIDS),
+                                    _seat(62, KIDS),
+                                    # another class on the same deck is left out
+                                    _seat(90, QUIET, seat_class="C1"),
+                                ],
+                                "occupiedSeats": [
+                                    _seat(2),
+                                    _seat(4, QUIET),
+                                    _seat(16, TABLE),
+                                    _seat(63, KIDS),
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    )
+    args = {
+        "seat_class": "C0",
+        "sections": [{"section_id": 42, "from_station_id": 1, "to_station_id": 2}],
+    }
+
+    res = await mcp_client.call_tool("get_free_seats", args)
+
+    [vehicle] = res.structured_content["result"][0]["vehicles"]
+    [deck] = vehicle["decks"]
+    assert vehicle["free_seats"] == deck["free_seats"] == [1, 3, 15, 61, 62]
+    assert deck["seat_constraints"] == [
+        {"text": QUIET, "seats": [3, 4], "free_seats": [3]},
+        {"text": TABLE, "seats": [15, 16], "free_seats": [15]},
+        {"text": KIDS, "seats": [61, 62, 63], "free_seats": [61, 62]},
+    ]
+
+    res = await mcp_client.call_tool(
+        "get_free_seats", {**args, "include_seat_numbers": False}
+    )
+    [deck] = res.structured_content["result"][0]["vehicles"][0]["decks"]
+    assert deck["free_seats_count"] == 5
+    assert "seat_constraints" not in deck
+
+
+@respx.mock
+async def test_free_seats_without_constraints_is_empty_list(mcp_client):
+    # A relative layout URL is not fetched, so this test needs no layout mock.
+    respx.post(f"{BASE}/routes/freeSeats").respond(json=_upper_deck_response("bus.svg"))
+
+    deck = await _free_seats(mcp_client)
+
+    assert deck["seat_constraints"] == []
+
+
 @respx.mock
 async def test_api_error_becomes_tool_error(mcp_client):
     respx.get(f"{BASE}/tickets/abc/1").respond(
